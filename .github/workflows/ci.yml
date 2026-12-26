@@ -37,6 +37,7 @@ jobs:
 
     outputs:
       matrix: ${{ steps.generate-matrix.outputs.matrix }}
+      commit_sha: ${{ steps.generate-matrix.outputs.commit_sha }}
 
     steps:
       - name: Checkout NERV
@@ -51,7 +52,25 @@ jobs:
         id: generate-matrix
         env:
           TARGET_INPUT: ${{ github.event.client_payload.target || inputs.target || 'all' }}
+          NERV_REPO_TOKEN: ${{ secrets.NERV_REPO_TOKEN }}
+          RUN_URL: https://github.com/NEONERV/NERV_CI/actions/runs/${{ github.run_id }}
         run: |
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+
+          PAYLOAD="$(jq -n \
+            --arg state "pending" \
+            --arg context "NERV_CI" \
+            --arg desc "Building on NEONERV/NERV_CI..." \
+            --arg url "$RUN_URL" \
+            '{state: $state, context: $context, description: $desc, target_url: $url}')"
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $NERV_REPO_TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/yagzie/NERV/statuses/${COMMIT_SHA}" \
+            -d "$PAYLOAD" > /dev/null || true
+
           if [[ "$TARGET_INPUT" != "all" ]]; then
             if [ ! -d "target/$TARGET_INPUT" ]; then
               echo "Target not found." >&2
@@ -250,3 +269,45 @@ jobs:
             echo "Uploaded $(basename "$f") -> $LINK"
             echo "- \`$(basename "$f")\`: $LINK" >> "$GITHUB_STEP_SUMMARY"
           done
+
+  report-status:
+    name: Report status to NERV
+    needs: [generate-matrix, build]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Update commit status on yagzie/NERV
+        env:
+          NERV_REPO_TOKEN: ${{ secrets.NERV_REPO_TOKEN }}
+          COMMIT_SHA: ${{ needs.generate-matrix.outputs.commit_sha || github.event.client_payload.ref }}
+          MATRIX_RESULT: ${{ needs.generate-matrix.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          RUN_URL: https://github.com/NEONERV/NERV_CI/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "No valid commit SHA to report status for."
+            exit 0
+          fi
+          if [[ "$MATRIX_RESULT" == "success" && "$BUILD_RESULT" == "success" ]]; then
+            STATE="success"
+            DESC="All targets built successfully on NEONERV/NERV_CI"
+          elif [[ "$MATRIX_RESULT" == "cancelled" || "$BUILD_RESULT" == "cancelled" ]]; then
+            STATE="error"
+            DESC="Build cancelled on NEONERV/NERV_CI"
+          else
+            STATE="failure"
+            DESC="Build failed on NEONERV/NERV_CI"
+          fi
+          PAYLOAD="$(jq -n \
+            --arg state "$STATE" \
+            --arg context "NERV_CI" \
+            --arg desc "$DESC" \
+            --arg url "$RUN_URL" \
+            '{state: $state, context: $context, description: $desc, target_url: $url}')"
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $NERV_REPO_TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/yagzie/NERV/statuses/${COMMIT_SHA}" \
+            -d "$PAYLOAD" > /dev/null
