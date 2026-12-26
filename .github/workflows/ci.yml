@@ -240,9 +240,9 @@ jobs:
           GOFILE_FOLDERID: ${{ secrets.GOFILE_FOLDERID }}
         run: |
           shopt -s nullglob
-          ZIPS=("$OUT_DIR"/*.zip)
+          ZIPS=("$OUT_DIR"/NERV_*.zip)
           if [ "${#ZIPS[@]}" -eq 0 ]; then
-            echo "No .zip artifacts found." >&2
+            echo "No NERV_*.zip artifacts found." >&2
             exit 1
           fi
 
